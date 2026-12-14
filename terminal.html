@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>台股終端機</title>
+<style>
+:root{--am:#ffb000;--dim:#8a6200;--line:#3a2a00;--up:#ff3b4e;--dn:#2ee66b;--mono:"SF Mono",Menlo,Consolas,"Noto Sans Mono CJK TC","Microsoft JhengHei","PingFang TC",monospace}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0;background:#000;color:var(--am);font:14px/1.5 var(--mono)}
+#app{display:grid;grid-template-rows:auto auto 1fr auto;height:100%}
+#cmd{display:flex;gap:10px;align-items:center;padding:8px 12px;border-bottom:1px solid var(--dim);background:#0b0700}
+#cmd:focus-within{border-bottom-color:var(--am)}
+#cmd b{background:var(--am);color:#000;padding:0 8px}
+#in{flex:1;min-width:0;background:transparent;border:0;outline:0;color:var(--am);font:inherit;text-transform:uppercase;caret-color:var(--am)}
+#chips{display:flex;gap:6px;flex-wrap:wrap}
+#chips button{font:inherit;font-size:12px;color:var(--am);background:none;border:1px solid var(--dim);padding:0 8px;cursor:pointer}
+#chips button:hover,#chips button:focus-visible{background:var(--am);color:#000;outline:0}
+#bar{display:flex;gap:16px;flex-wrap:wrap;padding:6px 12px;border-bottom:1px solid var(--line)}
+#title{font-weight:700}#sub{color:var(--dim)}#status{margin-left:auto;color:var(--dim)}
+#status.err{color:var(--up)}
+#main{overflow:auto;min-height:0;position:relative}
+.msg{padding:16px 12px}.msg.err{color:var(--up)}
+.up{color:var(--up)}.dn{color:var(--dn)}.fl{color:var(--am)}
+.map{position:absolute;inset:0}
+.tile{position:absolute;border:1px solid #000;overflow:hidden;padding:4px 6px;color:#fff;line-height:1.25}
+.tile b{display:block}.tile span{opacity:.85}
+.legend{position:absolute;right:8px;bottom:8px;display:flex;align-items:center;gap:6px;font-size:11px;background:#000c;padding:2px 6px;border:1px solid var(--dim)}
+.legend i{width:120px;height:8px;background:linear-gradient(90deg,#0e964e,#282010,#de263a)}
+.gp{display:grid;grid-template-rows:auto 1fr;height:100%}
+.info{padding:6px 12px;border-bottom:1px solid var(--line);min-height:2.9em}
+.info span{margin-right:12px;white-space:nowrap}
+.cw{position:relative;min-height:0}.cw canvas{position:absolute;left:0;top:0}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px;padding:12px}
+.card{border:1px solid var(--dim);padding:14px 16px}
+.card h3{margin:0;font-weight:400;color:var(--dim);font-size:14px}
+.card .v{font-size:clamp(36px,6vw,64px);font-weight:700;line-height:1.15;margin:6px 0}
+.card .v small{font-size:.35em;font-weight:400;margin-left:6px;color:var(--dim)}
+.card p{margin:0;font-size:12px;color:var(--dim)}
+.news{padding:12px;max-width:960px}
+.item{border:1px solid var(--dim);padding:10px 14px;margin-bottom:12px}
+.item h4{margin:0 0 4px;font-size:15px}.item .m{color:var(--dim);font-size:12px;margin-bottom:8px}
+.item pre{margin:0;white-space:pre-wrap;word-break:break-word;font:inherit;color:#e8c880}
+.help{padding:12px}.help div{margin:4px 0}.help b{display:inline-block;min-width:11em}
+#tick{overflow:hidden;white-space:nowrap;border-top:1px solid var(--dim);background:#0b0700;padding:5px 0}
+#track{display:inline-block;animation:run var(--dur,120s) linear infinite}
+#tick:hover #track{animation-play-state:paused}
+.ti{margin-right:28px}
+@keyframes run{to{transform:translateX(-50%)}}
+@media (prefers-reduced-motion:reduce){#tick{overflow-x:auto}#track{animation:none}}
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="cmd"><b>TW&gt;</b><input id="in" autocomplete="off" spellcheck="false" aria-label="指令" placeholder="輸入指令後按 Enter，例如 2330 GP">
+    <div id="chips"></div></div>
+  <div id="bar"><span id="title"></span><span id="sub"></span><span id="status"></span></div>
+  <div id="main"></div>
+  <div id="tick"><div id="track"></div></div>
+</div>
+<script src="data.js"></script>
+<script>
+const D=window.DATA,$=s=>document.querySelector(s),main=$('#main');
+const el=(t,c,x)=>{const e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e};
+const num=s=>{const n=parseFloat(String(s==null?'':s).replace(/,/g,''));return isFinite(n)?n:null};
+const fmt=(n,d=2)=>n==null?'—':n.toLocaleString('en-US',{minimumFractionDigits:d,maximumFractionDigits:d});
+const big=n=>n==null?'—':n>=1e8?fmt(n/1e8)+' 億':n>=1e4?fmt(n/1e4,0)+' 萬':fmt(n,0);
+const rocD=s=>{s=String(s||'');return s.length===7?s.slice(0,3)+'/'+s.slice(3,5)+'/'+s.slice(5):(s||'—')};
+const rocT=s=>{s=String(s||'');return s.length===6?s.slice(0,2)+':'+s.slice(2,4)+':'+s.slice(4):s};
+const cls=p=>p>0?'up':p<0?'dn':'fl';
+const sgn=(n,d=2,u='')=>n==null?'—':(n>0?'+':'')+fmt(n,d)+u;
+const mono=getComputedStyle(document.body).fontFamily;
+const setBar=(a,b)=>{$('#title').textContent=a;$('#sub').textContent=b||''};
+const msg=(t,c)=>main.replaceChildren(el('div','msg '+(c||''),t));
+const status=(t,err)=>{const s=$('#status');s.textContent=t;s.className=err?'err':''};
+
+let ROWS=[];
+if(D&&D.openapi&&Array.isArray(D.openapi.STOCK_DAY_ALL)){
+  ROWS=D.openapi.STOCK_DAY_ALL.map(r=>{const cl=num(r.ClosingPrice),ch=num(r.Change),pv=cl!=null&&ch!=null?cl-ch:null;
+    return{code:r.Code,name:r.Name,date:r.Date,close:cl,chg:ch,pct:pv>0?ch/pv*100:null,val:num(r.TradeValue),vol:num(r.TradeVolume)}});
+}
+const DATE=ROWS[0]?rocD(ROWS[0].date):'—';
+
+/* ---------- MAP ---------- */
+function squarify(items,x,y,w,h){
+  const tot=items.reduce((s,i)=>s+i.v,0),out=[];
+  let rest=items.map(i=>({...i,a:i.v/tot*w*h}));
+  while(rest.length){
+    const side=Math.min(w,h);let row=[],sum=0,best=Infinity;
+    while(rest.length){
+      const t=rest[0],ns=sum+t.a,mx=Math.max(t.a,...row.map(r=>r.a)),mn=Math.min(t.a,...row.map(r=>r.a));
+      const worst=Math.max(side*side*mx/(ns*ns),ns*ns/(side*side*mn));
+      if(row.length&&worst>best)break;
+      row.push(rest.shift());sum=ns;best=worst;
+    }
+    const th=sum/side;let off=0;
+    for(const r of row){const len=r.a/th;
+      out.push(w>=h?{...r,x:x,y:y+off,w:th,h:len}:{...r,x:x+off,y:y,w:len,h:th});off+=len}
+    if(w>=h){x+=th;w-=th}else{y+=th;h-=th}
+  }
+  return out;
+}
+function tileColor(p){
+  if(p==null)return'#262626';
+  const t=Math.min(Math.abs(p)/5,1),b=[40,32,16],g=p>0?[222,38,58]:p<0?[14,150,78]:b;
+  return'rgb('+b.map((v,i)=>Math.round(v+(g[i]-v)*t)).join(',')+')';
+}
+function vMAP(){
+  const rows=ROWS.filter(r=>r.val!=null&&r.val>0).sort((a,b)=>b.val-a.val).slice(0,40);
+  setBar('MAP','成交值前 40 大｜面積＝成交值｜顏色＝漲跌幅（±5% 飽和）｜資料日 '+DATE);
+  const box=el('div','map');main.replaceChildren(box);
+  const W=box.clientWidth,H=box.clientHeight;
+  squarify(rows.map(r=>({...r,v:r.val})),0,0,W,H).forEach(t=>{
+    const d=el('div','tile');
+    Object.assign(d.style,{left:t.x+'px',top:t.y+'px',width:t.w+'px',height:t.h+'px',background:tileColor(t.pct),fontSize:Math.max(10,Math.min(22,Math.sqrt(t.w*t.h)/7))+'px'});
+    d.title=t.code+' '+t.name+'\n收盤 '+fmt(t.close)+'  漲跌 '+sgn(t.chg)+' ('+sgn(t.pct,2,'%')+')\n成交值 '+big(t.val);
+    if(t.w>56&&t.h>32){d.appendChild(el('b',null,t.code));
+      if(t.w>80&&t.h>48)d.appendChild(el('span',null,t.name));
+      if(t.w>80&&t.h>66)d.appendChild(el('span',null,'\n'+sgn(t.pct,2,'%'))).style.display='block'}
+    box.appendChild(d)});
+  const lg=el('div','legend');lg.append('−5%',el('i'),'+5%');box.appendChild(lg);
+}
+
+/* ---------- GP ---------- */
+function vGP(code){
+  const m=D.stock_day&&D.stock_day[code];
+  if(!m)return msg('沒有 '+code+' 的日成交資料。data.js 的 stock_day 只有：'+Object.keys(D.stock_day||{}).join('、'),'err');
+  const all=[];let miss=0;
+  Object.keys(m).sort().forEach(k=>{const v=m[k];if(!v||!v.data){miss++;return}
+    v.data.forEach(r=>{const o={d:r[0],v:num(r[1]),o:num(r[3]),h:num(r[4]),l:num(r[5]),c:num(r[6])};
+      if(o.o!=null&&o.h!=null&&o.l!=null&&o.c!=null)all.push(o)})});
+  if(!all.length)return msg(code+' 沒有可用的日成交資料。','err');
+  const ma=n=>all.map((_,i)=>i<n-1?null:all.slice(i-n+1,i+1).reduce((s,r)=>s+r.c,0)/n);
+  const m50=ma(50),m200=ma(200),s0=Math.max(0,all.length-240),rows=all.slice(s0),n=rows.length;
+  const a=ROWS.find(r=>r.code===code);
+  setBar(code+' GP',(a?a.name+'｜':'')+'日 K 線 '+n+' 日｜'+rows[0].d+' – '+rows[n-1].d+'｜均線計算自收盤價'+(all.length<240?'｜資料僅 '+all.length+' 日（不足 240 日）':'')+(miss?'｜有 '+miss+' 個月無資料':''));
+  const root=el('div','gp'),info=el('div','info'),cw=el('div','cw'),cv=el('canvas');
+  cw.appendChild(cv);root.append(info,cw);main.replaceChildren(root);
+  const sp=(t,c)=>{const s=el('span',null,t);if(c)s.style.color=c;return s};
+  function show(i){const r=rows[i],g=s0+i,col=r.c>r.o?'var(--up)':r.c<r.o?'var(--dn)':'var(--am)';
+    info.replaceChildren(sp(r.d),sp('開 '+fmt(r.o)),sp('高 '+fmt(r.h)),sp('低 '+fmt(r.l)),sp('收 '+fmt(r.c),col),sp('量 '+big(r.v)+' 股'),
+      sp('MA50 '+fmt(m50[g]),'#4fc3f7'),sp('MA200 '+fmt(m200[g]),'#d58cff'))}
+  function draw(hv){
+    const dpr=devicePixelRatio||1,W=cw.clientWidth,H=cw.clientHeight;if(!W||!H)return;
+    cv.width=W*dpr;cv.height=H*dpr;cv.style.width=W+'px';cv.style.height=H+'px';
+    const g=cv.getContext('2d');g.scale(dpr,dpr);g.font='11px '+mono;
+    const R=64,T=8,B=18,pw=W-R,use=H-T-B-10,ph=use*.72,pB=T+ph,vT=pB+10,vB=H-B,vh=vB-vT,step=pw/n;
+    const X=i=>(i+.5)*step;
+    let lo=Infinity,hi=-Infinity;
+    rows.forEach((r,i)=>{lo=Math.min(lo,r.l,m50[s0+i]??Infinity,m200[s0+i]??Infinity);hi=Math.max(hi,r.h,m50[s0+i]??-Infinity,m200[s0+i]??-Infinity)});
+    const pad=(hi-lo)*.04||1;lo-=pad;hi+=pad;
+    const Y=p=>pB-(p-lo)/(hi-lo)*ph,vmax=Math.max(1,...rows.map(r=>r.v||0));
+    g.strokeStyle='#2a1d00';g.fillStyle='#8a6200';g.lineWidth=1;g.textAlign='left';
+    for(let k=0;k<=4;k++){const p=lo+(hi-lo)*k/4,y=Math.round(Y(p))+.5;g.beginPath();g.moveTo(0,y);g.lineTo(pw,y);g.stroke();g.fillText(fmt(p),pw+6,y+4)}
+    g.fillText(big(vmax),pw+6,vT+10);
+    g.textAlign='center';
+    for(let k=0;k<6;k++){const i=Math.round((n-1)*k/5);g.fillText(rows[i].d,Math.min(Math.max(X(i),30),pw-30),H-4)}
+    rows.forEach((r,i)=>{
+      const col=r.c>r.o?'#ff3b4e':r.c<r.o?'#2ee66b':'#ffb000',x=X(i),bw=Math.max(1,step*.62);
+      g.fillStyle=g.strokeStyle=col;
+      g.beginPath();g.moveTo(Math.round(x)+.5,Y(r.h));g.lineTo(Math.round(x)+.5,Y(r.l));g.stroke();
+      g.fillRect(x-bw/2,Math.min(Y(r.o),Y(r.c)),bw,Math.max(1,Math.abs(Y(r.o)-Y(r.c))));
+      if(r.v)g.fillRect(x-bw/2,vB-r.v/vmax*vh,bw,r.v/vmax*vh)});
+    [[m50,'#4fc3f7'],[m200,'#d58cff']].forEach(([arr,c])=>{g.strokeStyle=c;g.lineWidth=1.5;g.beginPath();let on=false;
+      rows.forEach((_,i)=>{const v=arr[s0+i];if(v==null){on=false;return}on?g.lineTo(X(i),Y(v)):g.moveTo(X(i),Y(v));on=true});g.stroke()});
+    if(hv!=null){g.strokeStyle='#ffb00099';g.lineWidth=1;g.setLineDash([3,3]);g.beginPath();g.moveTo(Math.round(X(hv))+.5,T);g.lineTo(Math.round(X(hv))+.5,vB);g.stroke();g.setLineDash([])}
+  }
+  cv.onmousemove=e=>{const i=Math.max(0,Math.min(n-1,Math.floor((e.offsetX/(cw.clientWidth-64))*n)));show(i);draw(i)};
+  cv.onmouseleave=()=>{show(n-1);draw()};
+  show(n-1);draw();view.redraw=()=>draw();
+}
+
+/* ---------- FA ---------- */
+function vFA(code){
+  const a=ROWS.find(r=>r.code===code),b=((D.openapi||{}).BWIBBU_ALL||[]).find(r=>r.Code===code);
+  if(!a&&!b)return msg('找不到代號 '+code+'：STOCK_DAY_ALL 與 BWIBBU_ALL 都沒有這個代號。','err');
+  setBar(code+' FA',((a&&a.name)||(b&&b.Name)||'')+(a?'｜收盤 '+fmt(a.close)+'  漲跌 '+sgn(a.chg)+' ('+sgn(a.pct,2,'%')+')':'')+'｜資料日 '+DATE);
+  const items=[['本益比 P/E',b&&num(b.PEratio),'倍','BWIBBU_ALL.PEratio'],['殖利率',b&&num(b.DividendYield),'%','BWIBBU_ALL.DividendYield'],
+    ['股價淨值比 P/B',b&&num(b.PBratio),'倍','BWIBBU_ALL.PBratio']];
+  const box=el('div','cards');
+  items.forEach(([l,v,u,s])=>{const c=el('div','card');c.appendChild(el('h3',null,l));
+    const vv=el('div','v',v==null?'—':fmt(v));if(v!=null)vv.appendChild(el('small',null,u));
+    c.append(vv,el('p',null,v==null?'來源欄位為空，或此代號不在 '+s.split('.')[0]+'（未補值）':'來源：'+s));box.appendChild(c)});
+  const c=el('div','card');c.appendChild(el('h3',null,'成交值'));
+  const vv=el('div','v',a&&a.val!=null?fmt(a.val/1e8):'—');if(a&&a.val!=null)vv.appendChild(el('small',null,'億元'));
+  c.append(vv,el('p',null,a&&a.val!=null?'原始值 '+fmt(a.val,0)+' 元｜來源：STOCK_DAY_ALL.TradeValue':'來源欄位為空，或此代號不在 STOCK_DAY_ALL（未補值）'));
+  box.appendChild(c);main.replaceChildren(box);
+}
+
+/* ---------- NEWS ---------- */
+function vNEWS(){
+  const L=((D.openapi||{}).t187ap04_L||[]).slice().sort((x,y)=>String(y['發言日期']+y['發言時間']).localeCompare(String(x['發言日期']+x['發言時間'])));
+  setBar('NEWS','當日重大訊息 '+L.length+' 則｜來源 t187ap04_L');
+  if(!L.length)return msg('t187ap04_L 沒有資料。','err');
+  const box=el('div','news');
+  L.forEach(r=>{const it=el('div','item');
+    it.appendChild(el('h4',null,(r['公司代號']||'')+' '+(r['公司名稱']||'')+'｜'+String(r['主旨 ']||r['主旨']||'').replace(/\s+/g,' ').trim()));
+    it.appendChild(el('div','m','發言 '+rocD(r['發言日期'])+' '+rocT(r['發言時間'])+'｜事實發生日 '+rocD(r['事實發生日'])+'｜'+(r['符合條款']||'')));
+    it.appendChild(el('pre',null,String(r['說明']||'').replace(/\r\n/g,'\n')));box.appendChild(it)});
+  main.replaceChildren(box);
+}
+
+/* ---------- HELP ---------- */
+function vHELP(){
+  setBar('HELP','指令一覽');
+  const h=el('div','help');
+  [['MAP','成交值前 40 大熱力圖'],['2330 GP','日 K 線＋MA50／MA200＋成交量（滑鼠移上可看當日數值）'],
+   ['2330 FA','本益比、殖利率、股價淨值比、成交值'],['NEWS','當日重大訊息'],['↑ / ↓','叫出上一個／下一個指令']]
+   .forEach(([k,v])=>{const d=el('div');d.append(el('b',null,k),v);h.appendChild(d)});
+  h.appendChild(el('div','msg','本畫面只呈現證交所資料，不構成任何投資建議。'));main.replaceChildren(h);
+}
+
+/* ---------- 指令 ---------- */
+const hist=[];let hp=0;
+function run(raw){
+  const t=raw.trim().toUpperCase().split(/\s+/).filter(Boolean);if(!t.length)return;
+  view.redraw=null;
+  const fn=t.find(x=>x==='GP'||x==='FA'),code=t.find(x=>/^[0-9][0-9A-Z]{3,5}$/.test(x));
+  if(t[0]==='MAP'||t[0]==='NEWS'||t[0]==='HELP'){view.n=t[0];({MAP:vMAP,NEWS:vNEWS,HELP:vHELP})[t[0]]()}
+  else if(code){const f=fn||'FA';view.n=f;view.code=code;(f==='GP'?vGP:vFA)(code)}
+  else{status('未知指令：'+raw.trim()+'（輸入 HELP 查看）',true);return}
+  status('OK：'+t.join(' '));
+}
+function go(c){$('#in').value='';hist.push(c);hp=hist.length;run(c)}
+$('#in').addEventListener('keydown',e=>{
+  if(e.key==='Enter')go(e.target.value);
+  else if(e.key==='ArrowUp'&&hp>0){hp--;e.target.value=hist[hp];e.preventDefault()}
+  else if(e.key==='ArrowDown'){hp=Math.min(hist.length,hp+1);e.target.value=hist[hp]||'';e.preventDefault()}
+});
+document.addEventListener('keydown',e=>{if(!e.ctrlKey&&!e.metaKey&&!e.altKey&&e.key.length===1&&document.activeElement.tagName!=='INPUT')$('#in').focus()});
+['MAP','2330 GP','2330 FA','NEWS','HELP'].forEach(c=>{const b=el('button',null,c);b.onclick=()=>{go(c);$('#in').focus()};$('#chips').appendChild(b)});
+addEventListener('resize',()=>{if(view.n==='MAP')vMAP();else if(view.redraw)view.redraw()});
+
+/* ---------- 跑馬燈：成交值前 20 ---------- */
+function ticker(){
+  const t=$('#track'),top=ROWS.filter(r=>r.val!=null).sort((a,b)=>b.val-a.val).slice(0,20);
+  for(let k=0;k<2;k++)top.forEach(r=>{const s=el('span','ti',r.code+' '+r.name+' '+fmt(r.close)+' ');
+    s.appendChild(el('b',cls(r.pct),(r.pct>0?'▲ ':r.pct<0?'▼ ':'')+sgn(r.pct,2,'%')));t.appendChild(s)});
+  t.style.setProperty('--dur',Math.max(30,t.scrollWidth/2/70)+'s');
+}
+
+/* ---------- 啟動 ---------- */
+const view={n:'MAP'};
+if(!ROWS.length){setBar('錯誤');msg('讀不到 data.js 裡的 STOCK_DAY_ALL。請確認 data.js 和 terminal.html 放在同一個資料夾。','err')}
+else{ticker();run('MAP');status('輸入 HELP 查看指令｜僅呈現資料，非投資建議')}
+$('#in').focus();
+</script>
+</body>
+</html>
